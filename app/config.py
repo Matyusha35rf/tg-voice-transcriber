@@ -2,11 +2,26 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 from dataclasses import dataclass
 from dotenv import load_dotenv
 
 load_dotenv()
+
+_TELEGRAM_SECRET_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
+
+
+def sanitize_webhook_secret(raw_secret: str) -> str:
+    """Return a Telegram-compatible secret_token ([A-Za-z0-9_-], 1..256 chars)."""
+    secret = raw_secret.strip()
+    if not secret:
+        return ""
+    if _TELEGRAM_SECRET_RE.fullmatch(secret):
+        return secret
+    # Render's generateValue produces Base64 (+, /, =), which Telegram setWebhook rejects.
+    return hashlib.sha256(secret.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -55,7 +70,9 @@ class Settings:
             groq_api_key=groq_api_key,
             bot_access_password=os.getenv("BOT_ACCESS_PASSWORD", "").strip(),
             allowed_chat_ids=allowed_chat_ids,
-            telegram_webhook_secret=os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip(),
+            telegram_webhook_secret=sanitize_webhook_secret(
+                os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
+            ),
             webhook_base_url=webhook_base_url,
             groq_whisper_model=os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo").strip(),
             groq_summary_model=os.getenv("GROQ_SUMMARY_MODEL", "llama-3.3-70b-versatile").strip(),

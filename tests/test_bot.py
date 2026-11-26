@@ -14,7 +14,7 @@ from app.bot_handler import (
     extract_audio_attachment,
     normalize_groq_filename,
 )
-from app.config import Settings
+from app.config import Settings, sanitize_webhook_secret
 from app.groq_client import GroqAPIError
 from app.main import create_app
 
@@ -275,4 +275,14 @@ async def test_password_protection_flow_and_allowed_chat_ids() -> None:
         }
     )
     assert "доступ открыт" in telegram.send_message.await_args.kwargs["text"].lower()
+
+
+def test_sanitize_webhook_secret_handles_base64() -> None:
+    assert sanitize_webhook_secret("") == ""
+    assert sanitize_webhook_secret("valid_Secret-123") == "valid_Secret-123"
+    # Render generateValue creates Base64 containing +, /, =
+    sanitized = sanitize_webhook_secret("abc+def/ghi=")
+    assert len(sanitized) == 64
+    assert all(ch in "0123456789abcdef" for ch in sanitized)
+    assert sanitized == sanitize_webhook_secret("abc+def/ghi=")
 

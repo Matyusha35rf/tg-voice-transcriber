@@ -48,14 +48,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
             if app_settings.webhook_base_url:
                 webhook_url = f"{app_settings.webhook_base_url}/webhook"
-                try:
-                    await telegram.set_webhook(
-                        url=webhook_url,
-                        secret_token=app_settings.telegram_webhook_secret,
-                    )
-                    logger.info("Telegram webhook registered: %s", webhook_url)
-                except Exception:
-                    logger.exception("Failed to register Telegram webhook on startup")
+                for attempt in range(1, 4):
+                    try:
+                        await telegram.set_webhook(
+                            url=webhook_url,
+                            secret_token=app_settings.telegram_webhook_secret,
+                        )
+                        logger.info("Telegram webhook registered: %s", webhook_url)
+                        break
+                    except Exception:
+                        logger.exception(
+                            "Failed to register Telegram webhook (attempt %d/3)", attempt
+                        )
+                        if attempt < 3:
+                            await asyncio.sleep(2)
             else:
                 logger.warning(
                     "WEBHOOK_BASE_URL / RENDER_EXTERNAL_URL not set; skipping automatic setWebhook"
@@ -74,6 +80,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    def _on_task_done(task: asyncio.Task[Any]) -> None:
+        background_tasks.discard(task)
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                logger.error("Unhandled error in background update handler", exc_info=exc)
+
     @app.post("/webhook")
     async def telegram_webhook(
         request: Request,
@@ -83,12 +96,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if expected_secret:
             provided = x_telegram_bot_api_secret_token or ""
             if not hmac.compare_digest(provided, expected_secret):
+                logger.warning("Rejected /webhook request with invalid secret token")
                 raise HTTPException(status_code=403, detail="Invalid webhook secret token")
 
         update = await request.json()
         task = asyncio.create_task(app.state.handler.handle_update(update))
         background_tasks.add(task)
-        task.add_done_callback(background_tasks.discard)
+        task.add_done_callback(_on_task_done)
         return {"ok": True}
 
     return app
