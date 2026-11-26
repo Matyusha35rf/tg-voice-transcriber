@@ -174,3 +174,105 @@ def test_webhook_secret_verification_and_health() -> None:
         )
         assert ok.status_code == 200
         assert ok.json() == {"ok": True}
+
+
+@pytest.mark.asyncio
+async def test_password_protection_flow_and_allowed_chat_ids() -> None:
+    settings = make_settings(
+        bot_access_password="top-secret-password",
+        allowed_chat_ids=frozenset({999}),
+        summary_min_chars=100,
+    )
+    telegram = AsyncMock()
+    telegram.send_message.return_value = {"message_id": 50}
+    telegram.get_file_path.return_value = ("voice/file_5.oga", 500)
+    telegram.download_file.return_value = b"ogg-bytes"
+
+    groq = AsyncMock()
+    groq.transcribe.return_value = "Привет!"
+
+    handler = BotHandler(settings, telegram, groq)
+
+    # 1. /start without password prompts for password
+    await handler.handle_update(
+        {
+            "update_id": 3001,
+            "message": {"message_id": 1, "chat": {"id": 111, "type": "private"}, "text": "/start"},
+        }
+    )
+    assert "пароль" in telegram.send_message.await_args.kwargs["text"].lower()
+
+    # 2. Voice before auth is blocked and does not call Groq
+    await handler.handle_update(
+        {
+            "update_id": 3002,
+            "message": {
+                "message_id": 2,
+                "chat": {"id": 111, "type": "private"},
+                "voice": {"file_id": "v-blocked", "file_size": 100},
+            },
+        }
+    )
+    groq.transcribe.assert_not_called()
+    assert "пароль" in telegram.send_message.await_args.kwargs["text"].lower()
+
+    # 3. Wrong password keeps chat locked
+    await handler.handle_update(
+        {
+            "update_id": 3003,
+            "message": {"message_id": 3, "chat": {"id": 111, "type": "private"}, "text": "wrong"},
+        }
+    )
+    assert "неверный пароль" in telegram.send_message.await_args.kwargs["text"].lower()
+
+    # 4. Correct password unlocks chat and allows voice transcription
+    await handler.handle_update(
+        {
+            "update_id": 3004,
+            "message": {
+                "message_id": 4,
+                "chat": {"id": 111, "type": "private"},
+                "text": "top-secret-password",
+            },
+        }
+    )
+    assert "доступ открыт" in telegram.send_message.await_args.kwargs["text"].lower()
+
+    await handler.handle_update(
+        {
+            "update_id": 3005,
+            "message": {
+                "message_id": 5,
+                "chat": {"id": 111, "type": "private"},
+                "voice": {"file_id": "v-ok", "file_size": 500},
+            },
+        }
+    )
+    assert groq.transcribe.await_count == 1
+
+    # 5. Pre-allowed chat_id 999 works without entering password
+    await handler.handle_update(
+        {
+            "update_id": 3006,
+            "message": {
+                "message_id": 6,
+                "chat": {"id": 999, "type": "private"},
+                "voice": {"file_id": "v-whitelisted", "file_size": 500},
+            },
+        }
+    )
+    assert groq.transcribe.await_count == 2
+
+    # 6. /start <password> also unlocks immediately in one step
+    await handler.handle_update(
+        {
+            "update_id": 3007,
+            "message": {
+                "message_id": 7,
+                "chat": {"id": 222, "type": "private"},
+                "text": "/start top-secret-password",
+            },
+        }
+    )
+    assert "доступ открыт" in telegram.send_message.await_args.kwargs["text"].lower()
+

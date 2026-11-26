@@ -15,6 +15,8 @@ class Settings:
 
     telegram_bot_token: str
     groq_api_key: str
+    bot_access_password: str = ""
+    allowed_chat_ids: frozenset[int] = frozenset()
     telegram_webhook_secret: str = ""
     webhook_base_url: str = ""
     groq_whisper_model: str = "whisper-large-v3-turbo"
@@ -43,10 +45,16 @@ class Settings:
 
         summary_min_chars_raw = os.getenv("SUMMARY_MIN_CHARS", "180").strip()
         port_raw = os.getenv("PORT", "8000").strip()
+        allowed_raw = os.getenv("ALLOWED_CHAT_IDS", "").strip()
+        allowed_chat_ids = frozenset(
+            int(item.strip()) for item in allowed_raw.split(",") if item.strip()
+        )
 
         return cls(
             telegram_bot_token=telegram_bot_token,
             groq_api_key=groq_api_key,
+            bot_access_password=os.getenv("BOT_ACCESS_PASSWORD", "").strip(),
+            allowed_chat_ids=allowed_chat_ids,
             telegram_webhook_secret=os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip(),
             webhook_base_url=webhook_base_url,
             groq_whisper_model=os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo").strip(),

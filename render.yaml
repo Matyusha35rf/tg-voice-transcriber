@@ -13,6 +13,8 @@ services:
         sync: false
       - key: GROQ_API_KEY
         sync: false
+      - key: BOT_ACCESS_PASSWORD
+        sync: false
       - key: TELEGRAM_WEBHOOK_SECRET
         generateValue: true
       - key: SUMMARY_MIN_CHARS

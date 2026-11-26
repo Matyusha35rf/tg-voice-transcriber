@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import html
 import logging
 from collections import OrderedDict
@@ -202,6 +203,78 @@ class BotHandler:
         self._groq = groq
         self._max_seen_updates = max_seen_updates
         self._seen_updates: OrderedDict[int, None] = OrderedDict()
+        self._authorized_chats: set[int] = set(settings.allowed_chat_ids)
+
+    def _is_authorized(self, chat_id: int) -> bool:
+        if not self._settings.bot_access_password:
+            return True
+        return chat_id in self._authorized_chats
+
+    def _verify_password(self, candidate: str) -> bool:
+        expected = self._settings.bot_access_password
+        return bool(expected) and hmac.compare_digest(candidate.strip(), expected)
+
+    async def _handle_unauthorized(
+        self,
+        chat_id: int,
+        message_id: int | None,
+        text: str,
+    ) -> None:
+        if text.startswith("/start"):
+            parts = text.split(maxsplit=1)
+            if len(parts) == 2 and self._verify_password(parts[1]):
+                self._authorized_chats.add(chat_id)
+                logger.info("Authorized chat_id=%s via /start password", chat_id)
+                await self._telegram.send_message(
+                    chat_id=chat_id,
+                    text=f"✅ Доступ открыт!\n\n{START_TEXT}",
+                    reply_to_message_id=message_id,
+                    parse_mode=None,
+                )
+                return
+
+            await self._telegram.send_message(
+                chat_id=chat_id,
+                text="🔒 Бот защищён паролем.\nВведите пароль доступа:",
+                reply_to_message_id=message_id,
+                parse_mode=None,
+            )
+            return
+
+        if text.startswith("/help"):
+            await self._telegram.send_message(
+                chat_id=chat_id,
+                text="🔒 Для работы с ботом сначала введите пароль доступа.",
+                reply_to_message_id=message_id,
+                parse_mode=None,
+            )
+            return
+
+        if text:
+            if self._verify_password(text):
+                self._authorized_chats.add(chat_id)
+                logger.info("Authorized chat_id=%s", chat_id)
+                await self._telegram.send_message(
+                    chat_id=chat_id,
+                    text=f"✅ Доступ открыт!\n\n{START_TEXT}",
+                    reply_to_message_id=message_id,
+                    parse_mode=None,
+                )
+            else:
+                await self._telegram.send_message(
+                    chat_id=chat_id,
+                    text="❌ Неверный пароль. Попробуйте ещё раз.",
+                    reply_to_message_id=message_id,
+                    parse_mode=None,
+                )
+            return
+
+        await self._telegram.send_message(
+            chat_id=chat_id,
+            text="🔒 Для работы с ботом сначала введите пароль доступа.",
+            reply_to_message_id=message_id,
+            parse_mode=None,
+        )
 
     def _is_duplicate_update(self, update_id: int | None) -> bool:
         if update_id is None:
@@ -231,6 +304,28 @@ class BotHandler:
             return
 
         text = str(message.get("text") or "").strip()
+        if not self._is_authorized(chat_id):
+            await self._handle_unauthorized(chat_id, message_id, text)
+            return
+
+        if text.startswith("/logout") and self._settings.bot_access_password:
+            if chat_id in self._settings.allowed_chat_ids:
+                await self._telegram.send_message(
+                    chat_id=chat_id,
+                    text="ℹ️ Этот чат добавлен в постоянный список ALLOWED_CHAT_IDS.",
+                    reply_to_message_id=message_id,
+                    parse_mode=None,
+                )
+            else:
+                self._authorized_chats.discard(chat_id)
+                await self._telegram.send_message(
+                    chat_id=chat_id,
+                    text="🔒 Сессия завершена. Чтобы продолжить, снова введите пароль.",
+                    reply_to_message_id=message_id,
+                    parse_mode=None,
+                )
+            return
+
         if text.startswith("/start") or text.startswith("/help"):
             await self._telegram.send_message(
                 chat_id=chat_id,
